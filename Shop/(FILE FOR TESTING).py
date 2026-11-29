@@ -1,4 +1,4 @@
-from Shop.Shop_munu import *
+from menu import *
 import arcade
 
 WIDTH = 1280
