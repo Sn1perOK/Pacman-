@@ -97,7 +97,7 @@ class SettingsPanel:
 
         self.buttons = arcade.SpriteList()
         self.close_btn = AnimatedButton(
-            "../sprites/exit_1.png", "../sprites/exit_2.png", "../sprites/exit_3.png",
+            "sprites/exit_1.png", "sprites/exit_2.png", "sprites/exit_3.png",
             on_click=self.close, rel_x=0.5, rel_y=-0.18
         )
         self.buttons.append(self.close_btn)
@@ -189,18 +189,23 @@ class MenuView(arcade.View):
         super().__init__()
         self.background_color = arcade.color.DARK_SLATE_BLUE
 
+        self.title_sprites = arcade.SpriteList()
+        self.title_sprite = arcade.Sprite("sprites/title.png")
+        self.title_base_scale = 3.8
+        self.title_sprites.append(self.title_sprite)
+
         self.buttons = arcade.SpriteList()
         self.buttons.extend([
             AnimatedButton(
-                "../sprites/play_1.png", "../sprites/play_2.png", "../sprites/play_3.png",
+                "sprites/play_1.png", "sprites/play_2.png", "sprites/play_3.png",
                 on_click=self.go_to_game, rel_x=0.5, rel_y=0.6
             ),
             AnimatedButton(
-                "../sprites/settings_1.png", "../sprites/settings_2.png", "../sprites/settings_3.png",
+                "sprites/settings_1.png", "sprites/settings_2.png", "sprites/settings_3.png",
                 on_click=self.open_settings, rel_x=0.5, rel_y=0.45
             ),
             AnimatedButton(
-                "../sprites/exit_1.png", "../sprites/exit_2.png", "../sprites/exit_3.png",
+                "sprites/exit_1.png", "sprites/exit_2.png", "sprites/exit_3.png",
                 on_click=self.exit_game, rel_x=0.5, rel_y=0.3
             )
         ])
@@ -209,6 +214,11 @@ class MenuView(arcade.View):
         self.update_layout(self.window.width, self.window.height)
 
     def update_layout(self, width: int, height: int):
+        scale_factor = min(width / BASE_WIDTH, height / BASE_HEIGHT)
+        self.title_sprite.scale = self.title_base_scale * scale_factor
+        self.title_sprite.center_x = width * 0.5
+        self.title_sprite.center_y = height * 0.82
+
         for btn in self.buttons:
             btn.update_layout(width, height)
         self.settings_panel.update_layout(width, height)
@@ -239,6 +249,7 @@ class MenuView(arcade.View):
                     break
 
     def go_to_game(self, delta_time: float):
+        from game.game import GameView
         self.window.show_view(GameView())
 
     def open_settings(self, delta_time: float):
@@ -249,21 +260,6 @@ class MenuView(arcade.View):
 
     def on_draw(self):
         self.clear()
+        self.title_sprites.draw(filter=arcade.gl.NEAREST)
         self.buttons.draw(filter=arcade.gl.NEAREST)
         self.settings_panel.draw()
-
-
-class GameView(arcade.View):
-    def __init__(self):
-        super().__init__()
-        self.background_color = arcade.color.PASTEL_VIOLET
-
-        self.all_sprites = arcade.SpriteList()
-        self.sprite = arcade.Sprite("../sprites/Screenshot_17.png")
-        self.sprite.center_x = 270
-        self.sprite.center_y = 200
-        self.all_sprites.append(self.sprite)
-
-    def on_draw(self):
-        self.clear()
-        self.all_sprites.draw(filter=arcade.gl.NEAREST)
