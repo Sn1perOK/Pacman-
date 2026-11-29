@@ -1,4 +1,4 @@
-"""Main Arcade window: integrates core gameplay, enemies, economy and UI."""
+"""Main Arcade view: integrates core gameplay, enemies, economy and UI."""
 from __future__ import annotations
 
 import random
@@ -8,7 +8,7 @@ import arcade
 from settings import (
     ASSETS_DIR, BACKGROUND, CYAN, DIFFICULTIES, GOLD, MAP_COLUMNS,
     MAP_ORIGIN_X, MAP_ORIGIN_Y, MAP_PIXEL_HEIGHT, MAP_PIXEL_WIDTH,
-    MAP_ROWS, PANEL, RED, TILE_SIZE, WINDOW_HEIGHT, WINDOW_TITLE, WINDOW_WIDTH,
+    MAP_ROWS, TILE_SIZE, WINDOW_HEIGHT, WINDOW_WIDTH,
 )
 from game.assets import AssetManager
 from game.audio import AudioManager
@@ -21,29 +21,36 @@ from progression.save_manager import SaveManager
 from progression.upgrades import UpgradeManager
 from ui.game_over import GameOverUI
 from ui.hud import HUD
-from ui.menu import MenuUI
+from ui.menu import MenuView
 from ui.shop import ShopUI
+from game.audio import AudioManager
 
 
-class PacmanGame(arcade.Window):
-    """Full game window. Keyboard input is translated into model commands."""
+class GameView(arcade.View):
+    """Full game view with SpriteList rendering and adaptive scaling."""
 
-    def __init__(self) -> None:
-        super().__init__(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE, update_rate=1 / 60, draw_rate=1 / 60, vsync=True)
+    def __init__(self, difficulty: str = "normal") -> None:
+        super().__init__()
         self.background_color = BACKGROUND
+        self.scale_factor = 1.0
+        self.offset_x = 0.0
+        self.offset_y = 0.0
+
         self.assets = AssetManager()
         self.audio = AudioManager()
-        self.menu_ui = MenuUI()
+        self.difficulty = difficulty if difficulty in DIFFICULTIES else "normal"
         self.hud = HUD()
         self.shop_ui = ShopUI()
         self.game_over_ui = GameOverUI()
         self.currency = CurrencyManager()
         self.upgrade_manager = UpgradeManager()
         self.save_manager = SaveManager(ASSETS_DIR.parent / "saves" / "profile.json")
-        self.ghost_manager = GhostManager()
+        self.ghost_manager: GhostManager | None = None
 
-        self.state = "menu"
-        self.difficulty = "normal"
+        self.wall_sprites = arcade.SpriteList(use_spatial_hash=False)
+        self.item_sprites = arcade.SpriteList(use_spatial_hash=False)
+
+        self.state = "playing"
         self.level_number = 1
         self.run_seed = 0
         self.level: Level | None = None
@@ -52,16 +59,38 @@ class PacmanGame(arcade.Window):
         self.shop_offers = []
         self.message = ""
         self.message_timer = 0.0
+        self.message_text = arcade.Text(
+            "", WINDOW_WIDTH / 2, 20, GOLD, font_size=12, anchor_x="center", bold=True
+        )
         self.magnet_tick = 0.0
         self.total_run_time = 0.0
 
+    def on_show_view(self) -> None:
+        self._update_layout(self.window.width, self.window.height)
+        self.start_new_run(self.difficulty)
+
+    def on_resize(self, width: int, height: int) -> None:
+        super().on_resize(width, height)
+        self._update_layout(width, height)
+
+    def _update_layout(self, width: int, height: int) -> None:
+        self.scale_factor = min(width / WINDOW_WIDTH, height / WINDOW_HEIGHT)
+        self.offset_x = (width - WINDOW_WIDTH * self.scale_factor) / 2
+        self.offset_y = (height - WINDOW_HEIGHT * self.scale_factor) / 2
+        self._rebuild_world_sprites()
+
+    def _sx(self, x: float) -> float:
+        return self.offset_x + x * self.scale_factor
+
+    def _sy(self, y: float) -> float:
+        return self.offset_y + y * self.scale_factor
+
     @property
     def point_multiplier(self) -> float:
-        if self.level is None:
-            return 1.0
-        return self.level.point_multiplier
+        return self.level.point_multiplier if self.level else 1.0
 
     def start_new_run(self, difficulty: str = "normal") -> None:
+
         self.difficulty = difficulty if difficulty in DIFFICULTIES else "normal"
         self.level_number = 1
         self.run_seed = random.randint(1, 2_000_000_000)
@@ -72,6 +101,7 @@ class PacmanGame(arcade.Window):
         self.total_run_time = 0.0
         self._load_level()
         self.state = "playing"
+        self.audio.play_music("game_music", volume=0.25)
         self._set_message("Собирай очки и избегай призраков!")
 
     def _load_level(self) -> None:
@@ -88,16 +118,80 @@ class PacmanGame(arcade.Window):
         else:
             self.player.spawn_position = self.level.player_spawn
             self.player.reset_position()
+
         self.collectibles = CollectibleManager(self.level)
-        self.ghost_manager.spawn_for_level(self.level, self.difficulty)
+        if self.ghost_manager is None:
+            self.ghost_manager = GhostManager(self.level, difficulty=self.difficulty, seed=self.level.seed)
+        else:
+            self.ghost_manager.set_level(self.level)
         self.magnet_tick = 0.0
+        self._rebuild_world_sprites()
+
+    def _rebuild_world_sprites(self) -> None:
+        self.wall_sprites.clear()
+        self.item_sprites.clear()
+        if self.level is None or self.collectibles is None:
+            return
+
+        s = self.scale_factor
+        tile_s = TILE_SIZE * s
+        floor_tex = self.assets.get("tiles/floor")
+        wall_tex = self.assets.get("tiles/wall")
+
+        for row in range(self.level.rows):
+            for col in range(self.level.columns):
+                cell = (col, row)
+                bx, by = self.level.cell_to_world(cell)
+                x, y = self._sx(bx), self._sy(by)
+
+                floor = arcade.Sprite(floor_tex)
+                floor.position = (x, y)
+                floor.width = tile_s
+                floor.height = tile_s
+                self.wall_sprites.append(floor)
+
+                if not self.level.is_walkable(cell):
+                    wall = arcade.Sprite(wall_tex)
+                    wall.position = (x, y)
+                    wall.width = tile_s
+                    wall.height = tile_s
+                    self.wall_sprites.append(wall)
+
+        self._rebuild_item_sprites()
+
+    def _rebuild_item_sprites(self) -> None:
+        self.item_sprites.clear()
+        if self.level is None or self.collectibles is None:
+            return
+        s = self.scale_factor
+
+        for cell in self.collectibles.dots:
+            bx, by = self.level.cell_to_world(cell)
+            sp = arcade.Sprite(self.assets.get("collectibles/dot"))
+            sp.position = (self._sx(bx), self._sy(by))
+            sp.width, sp.height = 7 * s, 7 * s
+            self.item_sprites.append(sp)
+
+        for cell in self.collectibles.coins:
+            bx, by = self.level.cell_to_world(cell)
+            sp = arcade.Sprite(self.assets.get("collectibles/coin"))
+            sp.position = (self._sx(bx), self._sy(by))
+            sp.width, sp.height = 17 * s, 17 * s
+            self.item_sprites.append(sp)
+
+        for cell, buff_type in self.collectibles.powerups.items():
+            bx, by = self.level.cell_to_world(cell)
+            sp = arcade.Sprite(self.assets.get(f"powerups/{buff_type}"))
+            sp.position = (self._sx(bx), self._sy(by))
+            sp.width, sp.height = 19 * s, 19 * s
+            self.item_sprites.append(sp)
 
     def _set_message(self, message: str, duration: float = 2.2) -> None:
         self.message = message
         self.message_timer = duration
 
     def _process_pickups(self, events) -> None:
-        if self.player is None:
+        if self.player is None or self.ghost_manager is None or not events:
             return
         for event in events:
             if event.points:
@@ -122,6 +216,7 @@ class PacmanGame(arcade.Window):
                         "heart": "+1 ЖИЗНЬ",
                     }
                     self._set_message(labels.get(buff, "Бонус получен"))
+        self._rebuild_item_sprites()
 
     def _handle_entered_cell(self) -> None:
         if self.player is None or self.collectibles is None:
@@ -130,14 +225,13 @@ class PacmanGame(arcade.Window):
         self._process_pickups(events)
 
     def _update_playing(self, delta_time: float) -> None:
-        if self.player is None or self.level is None or self.collectibles is None:
+        if self.player is None or self.level is None or self.collectibles is None or self.ghost_manager is None:
             return
         self.total_run_time += delta_time
         entered = self.player.update(delta_time, self.level)
         if entered is not None:
             self._handle_entered_cell()
 
-        # Magnet collects one nearby point on a short cadence, not every frame.
         self.magnet_tick += delta_time
         if self.magnet_tick >= 0.28:
             self.magnet_tick = 0.0
@@ -147,21 +241,19 @@ class PacmanGame(arcade.Window):
                     self.collectibles.collect_with_magnet(self.player.cell, magnet_radius, self.point_multiplier, self.level)
                 )
 
-        self.ghost_manager.update(delta_time, self.player, self.level)
+        self.ghost_manager.update(delta_time, self.level, self.player)
         collisions = self.ghost_manager.check_collisions(self.player)
         for event in collisions:
-            if event == "eaten":
+            if event in ("ghost_eaten", "boss_hit"):
                 reward = round(60 * self.point_multiplier * self.player.stats["points_multiplier"])
                 self.currency.add_points(reward)
-                self._set_message(f"Призрак съеден: +{reward} очков")
-            elif event == "hit":
+                self._set_message(f"Призрак повержен: +{reward} очков")
+            elif event == "damage":
                 self.audio.play("damage", 0.4)
                 if self.player.lives <= 0:
                     self._finish_run()
                 else:
                     self._set_message("Осторожно! Ты потерял жизнь", 1.8)
-            elif event == "shielded":
-                self._set_message("ЩИТ поглотил столкновение", 1.5)
 
         self.message_timer = max(0.0, self.message_timer - delta_time)
         if self.collectibles.remaining_objectives <= 0 and self.state == "playing":
@@ -169,17 +261,21 @@ class PacmanGame(arcade.Window):
 
     def _enter_shop(self) -> None:
         self.state = "shop"
+        self.audio.play_music("shop_music", volume=0.25)
         self.shop_offers = self.upgrade_manager.get_shop_offers(self.level_number)
+
         self._set_message(f"Уровень {self.level_number} пройден!")
 
     def _finish_run(self) -> None:
         self.save_manager.record_run(self.currency.net_score, self.level_number)
         self.state = "game_over"
+        self.audio.play_music("gameover_music", volume=0.25)
 
     def _start_next_level(self) -> None:
         self.level_number += 1
         self._load_level()
         self.state = "playing"
+        self.audio.play_music("game_music", volume=0.25)
         self._set_message(f"УРОВЕНЬ {self.level_number} · множитель x{self.point_multiplier:.2f}")
 
     def _buy_upgrade(self, index: int) -> None:
@@ -200,25 +296,18 @@ class PacmanGame(arcade.Window):
             self.message_timer = max(0.0, self.message_timer - delta_time)
 
     def on_key_press(self, symbol: int, modifiers: int) -> None:
-        if self.state == "menu":
-            selected = self.menu_ui.handle_key(symbol)
-            if selected:
-                self.start_new_run(selected)
-            return
-
         if self.state == "game_over":
             if symbol == arcade.key.R:
                 self.start_new_run(self.difficulty)
             elif symbol in (arcade.key.ENTER, arcade.key.ESCAPE):
-                self.state = "menu"
+                self.audio.stop_music()
+                self.window.show_view(MenuView())
             return
 
         if self.state == "shop":
             if arcade.key.KEY_1 <= symbol <= arcade.key.KEY_7:
                 self._buy_upgrade(symbol - arcade.key.KEY_1)
-            elif symbol in (arcade.key.ENTER, arcade.key.SPACE):
-                self._start_next_level()
-            elif symbol == arcade.key.ESCAPE:
+            elif symbol in (arcade.key.ENTER, arcade.key.SPACE, arcade.key.ESCAPE):
                 self._start_next_level()
             return
 
@@ -226,7 +315,8 @@ class PacmanGame(arcade.Window):
             if symbol == arcade.key.SPACE:
                 self.state = "playing"
             elif symbol == arcade.key.ESCAPE:
-                self.state = "menu"
+                self.audio.stop_music()
+                self.window.show_view(MenuView())
             return
 
         if self.state == "playing":
@@ -238,25 +328,14 @@ class PacmanGame(arcade.Window):
             }
             if symbol in direction_keys and self.player and self.level:
                 self.player.set_direction(direction_keys[symbol], self.level)
-            elif symbol == arcade.key.SPACE:
+            elif symbol in (arcade.key.SPACE, arcade.key.ESCAPE):
                 self.state = "paused"
-            elif symbol == arcade.key.ESCAPE:
-                self.state = "paused"
-            elif symbol == arcade.key.E and self.player and self.player.use_freeze_bomb():
+            elif symbol == arcade.key.E and self.player and self.ghost_manager and self.player.use_freeze_bomb():
                 self.ghost_manager.freeze_all(self.player.stats["power_duration"] * 0.65)
                 self._set_message("КРИОЗАРЯД АКТИВИРОВАН")
 
     def on_draw(self) -> None:
         self.clear()
-        if self.state == "menu":
-            self._draw_menu_backdrop()
-            self.menu_ui.draw(
-                self.save_manager.data["best_run_score"],
-                self.save_manager.data["best_level"],
-                self.save_manager.data["total_runs"],
-            )
-            return
-
         if self.level is not None and self.player is not None and self.collectibles is not None:
             self._draw_game_world()
             self.hud.draw(self)
@@ -264,74 +343,58 @@ class PacmanGame(arcade.Window):
         if self.state == "shop":
             self.shop_ui.draw(self)
         elif self.state == "paused":
-            self.hud.draw_paused_overlay()
+            self.hud.draw_paused_overlay(self)
         elif self.state == "game_over":
-            arcade.draw_rect_filled(arcade.XYWH(WINDOW_WIDTH / 2, WINDOW_HEIGHT / 2,
-                                                WINDOW_WIDTH, WINDOW_HEIGHT), (2, 4, 15, 225))
+            arcade.draw_rect_filled(
+                arcade.XYWH(self.window.width / 2, self.window.height / 2, self.window.width, self.window.height),
+                (2, 4, 15, 225),
+            )
             self.game_over_ui.draw(self)
 
         if self.message_timer > 0 and self.message:
-            arcade.draw_rect_filled(arcade.XYWH(WINDOW_WIDTH / 2, 28, 590, 34), (11, 23, 49, 235))
-            arcade.draw_text(self.message, WINDOW_WIDTH / 2, 20, GOLD, 12,
-                             anchor_x="center", bold=True)
-
-    def _draw_menu_backdrop(self) -> None:
-        # Subtle neon grid and sample characters make the menu feel alive.
-        for x in range(0, WINDOW_WIDTH, 40):
-            arcade.draw_line(x, 0, x, WINDOW_HEIGHT, (14, 23, 49), 1)
-        for y in range(0, WINDOW_HEIGHT, 40):
-            arcade.draw_line(0, y, WINDOW_WIDTH, y, (14, 23, 49), 1)
-        for index, ghost_type in enumerate(("hunter", "ambusher", "flanker", "trickster")):
-            x = 270 + index * 215
-            arcade.draw_texture_rect(self.assets.get(f"ghosts/{ghost_type}"),
-                                     arcade.XYWH(x, 90 + (index % 2) * 12, 42, 42), pixelated=True)
-        arcade.draw_texture_rect(self.assets.player_texture("RIGHT", 0),
-                                 arcade.XYWH(WINDOW_WIDTH / 2, 90, 42, 42), pixelated=True)
+            s = self.scale_factor
+            arcade.draw_rect_filled(arcade.XYWH(self._sx(WINDOW_WIDTH / 2), self._sy(28), 590 * s, 34 * s), (11, 23, 49, 235))
+            self.message_text.text = self.message
+            self.message_text.x = self._sx(WINDOW_WIDTH / 2)
+            self.message_text.y = self._sy(20)
+            self.message_text.font_size = max(8, int(12 * s))
+            self.message_text.draw()
 
     def _draw_game_world(self) -> None:
-        assert self.level is not None and self.player is not None and self.collectibles is not None
-        # Maze: floor tile underneath every cell, wall texture on solid cells.
-        floor_texture = self.assets.get("tiles/floor")
-        wall_texture = self.assets.get("tiles/wall")
-        for row in range(self.level.rows):
-            for col in range(self.level.columns):
-                cell = (col, row)
-                x, y = self.level.cell_to_world(cell)
-                arcade.draw_texture_rect(floor_texture, arcade.XYWH(x, y, TILE_SIZE, TILE_SIZE), pixelated=True)
-                if not self.level.is_walkable(cell):
-                    arcade.draw_texture_rect(wall_texture, arcade.XYWH(x, y, TILE_SIZE, TILE_SIZE), pixelated=True)
+        assert self.level is not None and self.player is not None and self.ghost_manager is not None
+        s = self.scale_factor
 
-        for cell in self.collectibles.dots:
-            x, y = self.level.cell_to_world(cell)
-            arcade.draw_texture_rect(self.assets.get("collectibles/dot"), arcade.XYWH(x, y, 7, 7), pixelated=True)
-        for cell in self.collectibles.coins:
-            x, y = self.level.cell_to_world(cell)
-            arcade.draw_texture_rect(self.assets.get("collectibles/coin"), arcade.XYWH(x, y, 17, 17), pixelated=True)
-        for cell, buff_type in self.collectibles.powerups.items():
-            x, y = self.level.cell_to_world(cell)
-            arcade.draw_texture_rect(self.assets.get(f"powerups/{buff_type}"),
-                                     arcade.XYWH(x, y, 19, 19), pixelated=True)
+        self.wall_sprites.draw(filter=arcade.gl.NEAREST)
+        self.item_sprites.draw(filter=arcade.gl.NEAREST)
 
-        # Ghosts use a shared scared texture while frozen or frightened.
-        scared = self.ghost_manager.frightened_timer > 0 or self.ghost_manager.freeze_timer > 0
-        flash = self.ghost_manager.frightened_timer < 1.8 and int(self.total_run_time * 8) % 2 == 0
         for ghost in self.ghost_manager.ghosts:
-            x, y = ghost.world_position(self.level)
+            if ghost.is_eaten:
+                continue
+            bx, by = ghost.world_position(self.level)
+            scared = ghost.frightened or ghost.frozen
+            flash = ghost.frightened_timer < 1.8 and int(self.total_run_time * 8) % 2 == 0
             frightened = scared and not flash
-            texture = self.assets.ghost_texture(ghost.ghost_type, frightened=frightened)
-            arcade.draw_texture_rect(texture, arcade.XYWH(x, y, 25, 25), pixelated=True)
+            frame = int(ghost.animation_timer * 8) % 2
+            texture = self.assets.ghost_texture(ghost.ghost_type, frightened=frightened, frame=frame)
+            arcade.draw_texture_rect(texture, arcade.XYWH(self._sx(bx), self._sy(by), 25 * s, 25 * s), pixelated=True)
 
-        px, py = self.player.world_position(self.level)
+        pbx, pby = self.player.world_position(self.level)
+        px, py = self._sx(pbx), self._sy(pby)
         blinking = self.player.invulnerability_timer > 0 and int(self.total_run_time * 12) % 2 == 0
         if not blinking:
             frame = self.player.get_animation_frame()
             texture = self.assets.player_texture(self.player.direction, frame)
-            arcade.draw_texture_rect(texture, arcade.XYWH(px, py, 26, 26), pixelated=True)
+            arcade.draw_texture_rect(texture, arcade.XYWH(px, py, 26 * s, 26 * s), pixelated=True)
         if self.player.invulnerability_timer > 0:
-            arcade.draw_circle_outline(px, py, 17, CYAN, 2)
+            arcade.draw_circle_outline(px, py, 17 * s, CYAN, max(1, 2 * s))
 
-        # Soft border around the maze area.
-        arcade.draw_rect_outline(arcade.XYWH(MAP_ORIGIN_X + MAP_PIXEL_WIDTH / 2,
-                                             MAP_ORIGIN_Y + MAP_PIXEL_HEIGHT / 2,
-                                             MAP_PIXEL_WIDTH + 4, MAP_PIXEL_HEIGHT + 4),
-                                 (45, 93, 164), 2)
+        arcade.draw_rect_outline(
+            arcade.XYWH(
+                self._sx(MAP_ORIGIN_X + MAP_PIXEL_WIDTH / 2),
+                self._sy(MAP_ORIGIN_Y + MAP_PIXEL_HEIGHT / 2),
+                (MAP_PIXEL_WIDTH + 4) * s,
+                (MAP_PIXEL_HEIGHT + 4) * s,
+            ),
+            (45, 93, 164),
+            max(1, 2 * s),
+        )
