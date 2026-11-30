@@ -117,7 +117,7 @@
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r arcade
 .\.venv\Scripts\python.exe main.py
 ```
 
@@ -127,7 +127,7 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install -r arcade
 python main.py
 ```
 
@@ -139,7 +139,7 @@ python main.py
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install -r arcade
 python main.py
 ```
 
