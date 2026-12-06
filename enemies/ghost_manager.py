@@ -57,9 +57,25 @@ class GhostManager:
             self.ghosts.append(ghost)
 
     def update(self, delta_time: float, level: Level, player: Player) -> None:
-        self.collision_cooldown = max(0.0, self.collision_cooldown - max(0.0, delta_time))
-        for ghost in self.ghosts:
-            ghost.update(delta_time, level, player)
+    self.collision_cooldown = max(0.0, self.collision_cooldown - max(0.0, delta_time))
+    for ghost in self.ghosts:
+        was_eaten = ghost.is_eaten
+        ghost.update(delta_time, level, player)
+        if was_eaten and not ghost.is_eaten:
+            player_cells = self._occupied_cells(player)
+            if ghost.cell in player_cells:
+                occupied = set(player_cells)
+                for other in self.ghosts:
+                    if other is not ghost and not other.is_eaten:
+                        occupied.update(self._occupied_cells(other))
+                candidates = [cell for cell in level.walkable_cells if cell not in occupied]
+                if candidates:
+                    distances = level.distance_map(player.cell)
+                    new_spawn = max(candidates, key=lambda cell: distances.get(cell, -1))
+                    ghost.cell = new_spawn
+                    ghost.spawn_position = new_spawn
+                    ghost.target_cell = None
+                    ghost.move_progress = 0.0
 
     def activate_frightened(self, duration: float | None = None) -> None:
         if duration is None:
