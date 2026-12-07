@@ -92,10 +92,10 @@ class Level:
 
     def _choose_ghost_spawns(self, count: int) -> list[Cell]:
         distances = self.distance_map(self.player_spawn)
-        min_distance = 5
+        min_distance = 10
         candidates = [cell for cell in self.walkable_cells if distances.get(cell, -1) >= min_distance]
         if len(candidates) < count:
-            min_distance = 3
+            min_distance = 6
             candidates = [cell for cell in self.walkable_cells if distances.get(cell, -1) >= min_distance]
         selected: list[Cell] = []
         selected_distance_maps: list[dict[Cell, int]] = []
